@@ -1,4 +1,4 @@
-Lua Errors: 0 | Dir: /workspace/scripts | Time: 2026-06-05 09:45:55
+Lua Errors: 1 | Dir: /workspace/scripts | Time: 2026-06-06 18:02:16
 EmmyLua Types: /workspace/.emmylua
 ---
-✅ No errors
+ERROR | EndScreen.lua:89:41 | expected `VideoPlayerProps?` but found `{ id = "endVideo", src = nil, width = "100%", height = "100%", ... }`. [param-type-mismatch]
