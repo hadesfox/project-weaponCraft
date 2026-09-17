@@ -176,7 +176,8 @@ function Analyzer.SplitCompositeForms(strokes, includeOpenStrokes)
 end
 
 --- 检测复合武器（隐藏机制）
---- 条件：2-3个独立形状 + 至少1个闭合形状 + 形状间有连接趋势DetectComposite = function(strokes, result)
+--- 条件：2-3个独立形状 + 至少1个闭合形状 + 形状间有连接趋势
+DetectComposite = function(strokes, result)
     -- 至少2个笔画
     if #strokes < 2 then return false end
     

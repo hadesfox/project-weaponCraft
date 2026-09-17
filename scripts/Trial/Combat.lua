@@ -639,6 +639,7 @@ function Combat.CheckDummyAttackHitPlayer()
     local midY = (originY + tipY) / 2
     local dx = math.abs(midX - pcx)
     local dy = math.abs(midY - pcy)
+    local range = atk.range * physScale
     local hitRadius = range * 0.5 + pw * 0.3
 
     if dx < hitRadius and dy < ph * 0.6 then
