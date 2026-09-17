@@ -1,11 +1,14 @@
 -- ============================================================================
 -- 锻造师 - 主入口
 -- 玩家绘制武器 → 锻造体验 → 试炼场使用
+-- BGM / 开场动画已拆分至 BGM.lua / Intro.lua 模块
 -- ============================================================================
 
 local UI = require("urhox-libs/UI")
 local Config = require("Config")
 local NVG = require("NVG")
+local BGM = require("BGM")
+local Intro = require("Intro")
 local DrawState = require("States.DrawState")
 local MaterialState = require("States.MaterialState")
 local ForgeState = require("States.ForgeState")
@@ -16,378 +19,6 @@ local PhaseOverlay = require("PhaseOverlay")
 local KeyBindings = require("KeyBindings")
 local PauseMenu = require("PauseMenu")
 local PhaseIntro = require("PhaseIntro")
-
--- ============================================================================
--- BGM 系统
--- ============================================================================
-BGM = {}
-local bgmScene_ = nil
-local bgmNode_ = nil
-local bgmPrepSource_ = nil   -- 战前准备音乐
-local bgmBattleSource_ = nil -- 试炼场战斗音乐
-local bgmPrepSound_ = nil
-local bgmBattleSound_ = nil
-local bgmPrepBaseGain_ = 0.35  -- 战前准备基础音量（低于音效）
-local bgmPrepTargetGain_ = 0.35
-local bgmPrepCurrentGain_ = 0.35
-local bgmDuckGain_ = 0.15      -- 音效播放时压低到的音量
-local bgmDuckTimer_ = 0        -- 短暂压低计时器（>0 时处于压低状态）
-local bgmBattleGain_ = 0.55    -- 试炼场战斗音量
-
-function BGM.Init()
-    bgmScene_ = Scene()
-    bgmNode_ = bgmScene_:CreateChild("BGM")
-
-    -- 加载音乐资源
-    bgmPrepSound_ = cache:GetResource("Sound", "audio/bgm_battle_prep.ogg")
-    if bgmPrepSound_ then
-        bgmPrepSound_.looped = true
-    end
-    bgmBattleSound_ = cache:GetResource("Sound", "audio/bgm_arena_battle.ogg")
-    if bgmBattleSound_ then
-        bgmBattleSound_.looped = true
-    end
-
-    -- 创建音源
-    bgmPrepSource_ = bgmNode_:CreateComponent("SoundSource")
-    bgmPrepSource_.soundType = SOUND_MUSIC
-    bgmPrepSource_.gain = 0.0
-
-    bgmBattleSource_ = bgmNode_:CreateComponent("SoundSource")
-    bgmBattleSource_.soundType = SOUND_MUSIC
-    bgmBattleSource_.gain = 0.0
-end
-
-function BGM.Shutdown()
-    BGM.StopAll()
-    if bgmNode_ then
-        bgmNode_:Remove()
-        bgmNode_ = nil
-    end
-    if bgmScene_ then
-        bgmScene_:Dispose()
-        bgmScene_ = nil
-    end
-end
-
---- 播放战前准备音乐（贯穿五个锻造环节）
-function BGM.PlayPrep()
-    if not bgmPrepSource_ or not bgmPrepSound_ then return end
-    -- 如果已经在播放，不重复启动
-    if bgmPrepSource_.playing then return end
-    bgmPrepSource_.gain = bgmPrepBaseGain_
-    bgmPrepCurrentGain_ = bgmPrepBaseGain_
-    bgmPrepTargetGain_ = bgmPrepBaseGain_
-    bgmPrepSource_:Play(bgmPrepSound_)
-end
-
---- 停止战前准备音乐
-function BGM.StopPrep()
-    if bgmPrepSource_ then
-        bgmPrepSource_:Stop()
-        bgmPrepSource_.gain = 0.0
-    end
-end
-
---- 播放试炼场战斗音乐
-function BGM.PlayBattle()
-    if not bgmBattleSource_ or not bgmBattleSound_ then return end
-    BGM.StopPrep()  -- 停掉准备音乐
-    bgmBattleSource_.gain = bgmBattleGain_
-    bgmBattleSource_:Play(bgmBattleSound_)
-end
-
---- 停止试炼场战斗音乐
-function BGM.StopBattle()
-    if bgmBattleSource_ then
-        bgmBattleSource_:Stop()
-        bgmBattleSource_.gain = 0.0
-    end
-end
-
---- 停止所有BGM
-function BGM.StopAll()
-    BGM.StopPrep()
-    BGM.StopBattle()
-end
-
---- 压低战前准备音乐（音效播放时调用）
-function BGM.DuckPrep()
-    bgmPrepTargetGain_ = bgmDuckGain_
-end
-
---- 恢复战前准备音乐音量
-function BGM.UnduckPrep()
-    bgmPrepTargetGain_ = bgmPrepBaseGain_
-    bgmDuckTimer_ = 0
-end
-
---- 短暂压低战前准备音乐（音效播放时调用，duration 秒后自动恢复）
-function BGM.DuckForSFX(duration)
-    bgmPrepTargetGain_ = bgmDuckGain_
-    bgmDuckTimer_ = duration or 0.5
-end
-
---- 平滑更新音量（每帧调用）
-function BGM.Update(dt)
-    if not bgmPrepSource_ then return end
-    -- 短暂压低计时器：到期自动恢复
-    if bgmDuckTimer_ > 0 then
-        bgmDuckTimer_ = bgmDuckTimer_ - dt
-        if bgmDuckTimer_ <= 0 then
-            bgmDuckTimer_ = 0
-            bgmPrepTargetGain_ = bgmPrepBaseGain_
-        end
-    end
-    -- 平滑过渡准备音乐音量
-    if math.abs(bgmPrepCurrentGain_ - bgmPrepTargetGain_) > 0.001 then
-        local speed = 3.0  -- 音量过渡速度
-        if bgmPrepCurrentGain_ < bgmPrepTargetGain_ then
-            bgmPrepCurrentGain_ = math.min(bgmPrepCurrentGain_ + speed * dt, bgmPrepTargetGain_)
-        else
-            bgmPrepCurrentGain_ = math.max(bgmPrepCurrentGain_ - speed * dt, bgmPrepTargetGain_)
-        end
-        bgmPrepSource_.gain = bgmPrepCurrentGain_
-    end
-end
-
--- ============================================================================
--- 开场动画系统
--- ============================================================================
-local Intro = {}
-local introActive_ = false        -- 是否正在播放开场动画
-local introPlayer_ = nil          -- VideoPlayer 实例
-local introNvgImage_ = nil        -- NanoVG 视频纹理句柄
-local introFadeAlpha_ = 0         -- 淡入淡出 alpha (0~1)
-local introPhase_ = "none"        -- "fadein" | "playing" | "fadeout" | "none"
-local introOnDone_ = nil          -- 完成后的回调
-local introSkipHintAlpha_ = 0     -- 跳过按钮透明度
-local introSkipBtnRect_ = nil     -- 跳过按钮点击区域 {x,y,w,h} 逻辑像素
-
-local INTRO_VIDEO_PATH = "video/开场动画.mp4"
-local INTRO_FADE_IN_TIME = 0.4
-local INTRO_FADE_OUT_TIME = 0.5
-local introTimer_ = 0
-
-function Intro.Start(onDone)
-    introOnDone_ = onDone
-    introActive_ = true
-    introPhase_ = "fadein"
-    introTimer_ = 0
-    introFadeAlpha_ = 0
-    introSkipHintAlpha_ = 0
-    introSkipBtnRect_ = nil
-    introNvgImage_ = nil
-
-    -- 创建 VideoPlayer
-    introPlayer_ = VideoPlayer:new()
-    if introPlayer_ then
-        local success = introPlayer_:Load(INTRO_VIDEO_PATH, 1280, 720)
-        if success then
-            introPlayer_:SetVolume(1.0)
-            introPlayer_:SetLoop(false)
-            print("[Intro] Video loaded: " .. INTRO_VIDEO_PATH)
-        else
-            print("[Intro] Video load failed, skipping intro")
-            Intro.Finish()
-            return
-        end
-    else
-        print("[Intro] VideoPlayer not available, skipping intro")
-        Intro.Finish()
-        return
-    end
-end
-
-function Intro.Skip()
-    if not introActive_ then return end
-    print("[Intro] Skipped by user")
-    introPhase_ = "fadeout"
-    introTimer_ = 0
-end
-
-function Intro.Finish()
-    -- 清理视频资源
-    if introPlayer_ then
-        introPlayer_:Stop()
-        introPlayer_ = nil
-    end
-    -- 释放 NanoVG 视频纹理（避免 GPU 泄漏）
-    if introNvgImage_ and introNvgImage_ > 0 then
-        local vg = NVG.Get()
-        if vg then
-            nvgDeleteImage(vg, introNvgImage_)
-        end
-    end
-    introNvgImage_ = nil
-    introActive_ = false
-    introPhase_ = "none"
-
-    -- 执行回调
-    if introOnDone_ then
-        local cb = introOnDone_
-        introOnDone_ = nil
-        cb()
-    end
-end
-
-function Intro.Update(dt)
-    if not introActive_ then return end
-
-    introTimer_ = introTimer_ + dt
-
-    if introPhase_ == "fadein" then
-        introFadeAlpha_ = math.min(1.0, introTimer_ / INTRO_FADE_IN_TIME)
-        if introTimer_ >= INTRO_FADE_IN_TIME then
-            introPhase_ = "playing"
-            introTimer_ = 0
-            introFadeAlpha_ = 1.0
-            -- 开始播放视频
-            if introPlayer_ then
-                introPlayer_:Play()
-            end
-        end
-    elseif introPhase_ == "playing" then
-        -- 更新视频帧
-        if introPlayer_ then
-            introPlayer_:Update()
-            -- 检测视频是否播放完毕
-            local duration = introPlayer_:GetDuration()
-            local current = introPlayer_:GetCurrentTime()
-            if duration > 0 and current >= duration - 0.1 then
-                introPhase_ = "fadeout"
-                introTimer_ = 0
-            end
-        end
-        -- ESC跳过提示渐入（2秒后显示）
-        if introTimer_ > 2.0 then
-            introSkipHintAlpha_ = math.min(1.0, introSkipHintAlpha_ + dt * 2.0)
-        end
-    elseif introPhase_ == "fadeout" then
-        introFadeAlpha_ = math.max(0, 1.0 - introTimer_ / INTRO_FADE_OUT_TIME)
-        if introTimer_ >= INTRO_FADE_OUT_TIME then
-            Intro.Finish()
-        end
-    end
-end
-
-function Intro.Render(vg)
-    if not introActive_ then return end
-
-    local w = graphics:GetWidth()
-    local h = graphics:GetHeight()
-    local dpr = graphics:GetDPR()
-    local lw = w / dpr
-    local lh = h / dpr
-
-    -- 黑色背景
-    nvgBeginPath(vg)
-    nvgRect(vg, 0, 0, lw, lh)
-    nvgFillColor(vg, nvgRGBA(0, 0, 0, 255))
-    nvgFill(vg)
-
-    -- 渲染视频画面（带 fade alpha）
-    if introPlayer_ and introPlayer_:IsReady() and introPhase_ == "playing" then
-        local texture = introPlayer_:GetTexture()
-        if texture then
-            if not introNvgImage_ and nvgCreateVideo then
-                introNvgImage_ = nvgCreateVideo(vg, texture)
-            end
-            if introNvgImage_ and introNvgImage_ > 0 then
-                local videoW = introPlayer_:GetVideoWidth()
-                local videoH = introPlayer_:GetVideoHeight()
-                -- Aspect fit
-                local containerRatio = lw / lh
-                local videoRatio = (videoW > 0 and videoH > 0) and (videoW / videoH) or (16 / 9)
-                local drawW, drawH
-                if videoRatio > containerRatio then
-                    drawW = lw
-                    drawH = lw / videoRatio
-                else
-                    drawH = lh
-                    drawW = lh * videoRatio
-                end
-                local drawX = (lw - drawW) / 2
-                local drawY = (lh - drawH) / 2
-
-                local imgPaint = nvgImagePattern(vg, drawX, drawY, drawW, drawH, 0, introNvgImage_, introFadeAlpha_)
-                nvgBeginPath(vg)
-                nvgRect(vg, drawX, drawY, drawW, drawH)
-                nvgFillPaint(vg, imgPaint)
-                nvgFill(vg)
-            end
-        end
-    elseif introPhase_ == "fadein" then
-        -- fadein 阶段仅显示黑屏（已在上面绘制）
-    end
-
-    -- "跳过 >>" 按钮（右上角）
-    if introSkipHintAlpha_ > 0.01 then
-        local fontId = NVG.GetFont()
-        if fontId ~= -1 then
-            local btnText = "跳过 >>"
-            local btnFontSize = 14
-            local btnPadH = 14
-            local btnPadV = 8
-            local btnX = lw - 20   -- 右侧对齐（按钮右边缘）
-            local btnY = 20        -- 顶部距离
-
-            nvgFontFaceId(vg, fontId)
-            nvgFontSize(vg, btnFontSize)
-            nvgTextAlign(vg, NVG_ALIGN_LEFT + NVG_ALIGN_TOP)
-
-            -- 测量文本宽度
-            local _, bounds = nvgTextBounds(vg, 0, 0, btnText)
-            local textW = (bounds and bounds[3] and bounds[1]) and (bounds[3] - bounds[1]) or (btnFontSize * 4)
-            local textH = btnFontSize
-
-            local btnW = textW + btnPadH * 2
-            local btnH = textH + btnPadV * 2
-            local bx = btnX - btnW
-            local by = btnY
-
-            -- 保存按钮区域供点击检测
-            introSkipBtnRect_ = { x = bx, y = by, w = btnW, h = btnH }
-
-            local a = math.floor(introSkipHintAlpha_ * 200)
-
-            -- 按钮背景
-            nvgBeginPath(vg)
-            nvgRoundedRect(vg, bx, by, btnW, btnH, 6)
-            nvgFillColor(vg, nvgRGBA(0, 0, 0, math.floor(a * 0.5)))
-            nvgFill(vg)
-            nvgStrokeColor(vg, nvgRGBA(200, 200, 200, a))
-            nvgStrokeWidth(vg, 1)
-            nvgStroke(vg)
-
-            -- 按钮文字
-            nvgFillColor(vg, nvgRGBA(220, 220, 220, a))
-            nvgText(vg, bx + btnPadH, by + btnPadV, btnText, nil)
-        end
-    end
-end
-
-function Intro.IsActive()
-    return introActive_
-end
-
---- 检测点击/触摸是否命中跳过按钮（逻辑像素坐标）
-function Intro.HitSkipButton(lx, ly)
-    if not introActive_ then return false end
-    if introSkipHintAlpha_ < 0.1 then return false end
-    local r = introSkipBtnRect_
-    if not r then return false end
-    return lx >= r.x and lx <= r.x + r.w and ly >= r.y and ly <= r.y + r.h
-end
-
-function Intro.OnKeyDown(key)
-    if not introActive_ then return false end
-    if key == KEY_ESCAPE then
-        Intro.Skip()
-        return true
-    end
-    return true  -- 吞掉所有按键
-end
 
 -- ============================================================================
 -- 全局状态
@@ -412,33 +43,63 @@ end
 ResetGameData()
 
 -- ============================================================================
+-- 阶段倒数索引（PhaseOverlay 的阶段编号，数值递减表示流程推进）
+-- ============================================================================
+local PHASE = {
+    FINAL_BREAK = 0,  -- 进入试炼场前的最终破碎
+    GRIND = 1,        -- 砥砺
+    QUENCH = 2,       -- 淬火
+    HAMMER = 3,      -- 锤击
+    MATERIAL = 4,    -- 选材
+    DRAW = 5,        -- 绘制
+}
+
+--- 判断游戏逻辑是否应被阻塞（黑屏过渡/环节说明/暂停菜单期间）
+local function IsGameplayBlocked()
+    return PhaseOverlay.IsTransitioning()
+        or PhaseIntro.IsActive()
+        or PauseMenu.IsVisible()
+end
+
+--- 进入主菜单（DoSwitchState 与暂停菜单"返回主界面"共用同一入口）
+local function EnterMenuState()
+    BGM.StopAll()
+    MenuState.Enter(function()
+        -- 点击开始游戏 → 先播放开场动画 → 再进入绘制
+        Intro.Start(function()
+            SwitchState(Config.States.DRAW)
+        end)
+    end)
+    uiRoot_ = MenuState.BuildUI()
+    UI.SetRoot(uiRoot_)
+end
+
+-- ============================================================================
 -- 生命周期
 -- ============================================================================
 
 function Start()
     graphics.windowTitle = Config.Title
-    
+
     -- 1. 初始化 UI（内部会创建 NanoVG 用于 UI 渲染）
     InitUI()
-    
+
     -- 2. 初始化共享 NanoVG 上下文（游戏自定义绘制用，只创建一次）
     NVG.Init()
-    
+
     -- 3. 初始化按键绑定系统
     KeyBindings.Init()
-    
-    -- 4. 初始化阶段倒数系统
+
+    -- 4. 初始化阶段倒数系统与 BGM
     PhaseOverlay.Init()
-    
-    -- 4. 初始化 BGM 系统
     BGM.Init()
-    
+
     -- 5. 订阅全局事件（一次订阅，永不重复）
     SubscribeToEvents()
-    
-    -- 5. 进入主菜单
+
+    -- 6. 进入主菜单
     SwitchState(Config.States.MENU)
-    
+
     print("=== 锻造师 启动 ===")
 end
 
@@ -509,22 +170,14 @@ end
 --- 直接切换（无黑屏过渡，内部使用）
 local function DoSwitchState(newState)
     print("[State] " .. currentState_ .. " -> " .. newState)
-    
+
     -- 离开旧状态
     LeaveState(currentState_)
     currentState_ = newState
-    
+
     -- 进入新状态
     if newState == Config.States.MENU then
-        BGM.StopAll()  -- 返回菜单时停止所有BGM
-        MenuState.Enter(function()
-            -- 点击开始游戏 → 先播放开场动画 → 再进入绘制
-            Intro.Start(function()
-                SwitchState(Config.States.DRAW)
-            end)
-        end)
-        uiRoot_ = MenuState.BuildUI()
-        UI.SetRoot(uiRoot_)
+        EnterMenuState()
     elseif newState == Config.States.DRAW then
         PhaseIntro.Show(newState, function()
             BGM.PlayPrep()  -- 开始播放战前准备音乐（贯穿五个锻造环节）
@@ -548,13 +201,13 @@ local function DoSwitchState(newState)
                 -- ForgeState 内部阶段切换回调：显示子阶段说明黑屏
                 -- forgePhase: "quench"/"grind", resumeFn: 黑屏结束后调用恢复游戏
                 if forgePhase == "quench" then
-                    PhaseOverlay.TransitionTo(2, nil, false)
+                    PhaseOverlay.TransitionTo(PHASE.QUENCH, nil, false)
                     PhaseIntro.Show("forge_quench", function()
                         BuildForgeUI()
                         if resumeFn then resumeFn() end
                     end)
                 elseif forgePhase == "grind" then
-                    PhaseOverlay.TransitionTo(1, nil, false)
+                    PhaseOverlay.TransitionTo(PHASE.GRIND, nil, false)
                     PhaseIntro.Show("forge_grind", function()
                         BuildForgeUI()
                         if resumeFn then resumeFn() end
@@ -567,7 +220,7 @@ local function DoSwitchState(newState)
         PhaseIntro.Show(newState, function()
             ResultState.Enter(gameData_, function()
                 -- 从 Result 进入 Trial 时触发最终破碎
-                PhaseOverlay.TransitionTo(0, function()
+                PhaseOverlay.TransitionTo(PHASE.FINAL_BREAK, function()
                     DoSwitchState(Config.States.TRIAL)
                 end)
             end)
@@ -589,22 +242,22 @@ end
 
 --- 状态映射到阶段倒数
 local STATE_TO_PHASE = {
-    [Config.States.DRAW] = 5,
-    [Config.States.MATERIAL] = 4,
-    [Config.States.FORGE] = 3,  -- 锤击
+    [Config.States.DRAW] = PHASE.DRAW,
+    [Config.States.MATERIAL] = PHASE.MATERIAL,
+    [Config.States.FORGE] = PHASE.HAMMER,  -- 锤击
 }
 
 --- 公共切换（带黑屏过渡）
 function SwitchState(newState)
     local targetPhase = STATE_TO_PHASE[newState]
-    
+
     -- 需要阶段过渡的状态
     if targetPhase then
         -- 首次进入绘制时，启动 PhaseOverlay
         if newState == Config.States.DRAW then
             PhaseOverlay.Start()
         end
-        
+
         PhaseOverlay.TransitionTo(targetPhase, function()
             DoSwitchState(newState)
         end)
@@ -629,8 +282,8 @@ function LeaveState(state)
     elseif state == Config.States.TRIAL then
         TrialState.Leave()
     end
-    -- 强制 GC，立即回收上一环节释放的 Lua 内存
-    collectgarbage("collect")
+    -- 分步 GC（增量回收上一环节释放的内存，避免全量回收造成的帧尖峰）
+    collectgarbage("step")
 end
 
 -- ============================================================================
@@ -691,7 +344,7 @@ function SubscribeToEvents()
     SubscribeToEvent("TouchBegin", "HandleTouchBegin")
     SubscribeToEvent("TouchMove", "HandleTouchMove")
     SubscribeToEvent("TouchEnd", "HandleTouchEnd")
-    
+
     -- NanoVG 渲染事件（唯一一次订阅，内部根据状态分发）
     SubscribeToEvent(NVG.Get(), "NanoVGRender", "HandleNanoVGRender")
 end
@@ -700,27 +353,21 @@ end
 ---@param eventData UpdateEventData
 function HandleUpdate(eventType, eventData)
     local dt = eventData["TimeStep"]:GetFloat()
-    
+
     -- 开场动画优先更新（激活时阻塞其他一切）
     if Intro.IsActive() then
         Intro.Update(dt)
         return
     end
-    
+
     -- 更新 BGM 音量（平滑过渡）
     BGM.Update(dt)
-    
+
     -- 更新 PhaseOverlay（始终更新，包括碎片和过渡动画）
     PhaseOverlay.Update(dt)
-    
-    -- 过渡中不更新游戏状态（防止输入干扰）
-    if PhaseOverlay.IsTransitioning() then return end
-    
-    -- 环节说明界面显示中不更新游戏状态
-    if PhaseIntro.IsActive() then return end
 
-    -- 暂停菜单打开时不更新游戏逻辑
-    if PauseMenu.IsVisible() then return end
+    -- 过渡/说明/暂停中不更新游戏状态（防止输入干扰）
+    if IsGameplayBlocked() then return end
 
     local mod = GetActiveModule()
     if mod then mod.Update(dt) end
@@ -735,6 +382,7 @@ function HandleKeyDown(eventType, eventData)
         Intro.OnKeyDown(key)
         return
     end
+    -- 注意：暂停菜单可见时 ESC 仍需响应（用于关闭菜单），故此处不使用 IsGameplayBlocked
     if PhaseOverlay.IsTransitioning() then return end
     if PhaseIntro.IsActive() then return end
 
@@ -752,19 +400,10 @@ function HandleKeyDown(eventType, eventData)
                     UI.SetRoot(uiRoot_)
                 end,
                 onReturnMenu = function()
-                    -- 离开当前状态，重置并回到主界面
-                    BGM.StopAll()
+                    -- 离开当前状态，重置并走统一状态切换回主菜单
                     PhaseOverlay.Stop()
-                    LeaveState(currentState_)
                     ResetGameData()
-                    currentState_ = Config.States.MENU
-                    MenuState.Enter(function()
-                        Intro.Start(function()
-                            SwitchState(Config.States.DRAW)
-                        end)
-                    end)
-                    uiRoot_ = MenuState.BuildUI()
-                    UI.SetRoot(uiRoot_)
+                    SwitchState(Config.States.MENU)
                 end,
             }
             -- 试炼场额外传入武器信息
@@ -787,8 +426,7 @@ end
 
 function HandleKeyUp(eventType, eventData)
     if Intro.IsActive() then return end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local key = eventData["Key"]:GetInt()
     local mod = GetActiveModule()
     if mod and mod.OnKeyUp then mod.OnKeyUp(key) end
@@ -805,9 +443,7 @@ function HandleMouseDown(eventType, eventData)
         end
         return
     end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PhaseIntro.IsActive() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local button = eventData["Button"]:GetInt()
     local mod = GetActiveModule()
     if mod then mod.OnMouseDown(button) end
@@ -815,9 +451,7 @@ end
 
 function HandleMouseUp(eventType, eventData)
     if Intro.IsActive() then return end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PhaseIntro.IsActive() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local button = eventData["Button"]:GetInt()
     local mod = GetActiveModule()
     if mod then mod.OnMouseUp(button) end
@@ -825,9 +459,7 @@ end
 
 function HandleMouseMove(eventType, eventData)
     if Intro.IsActive() then return end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PhaseIntro.IsActive() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local mod = GetActiveModule()
     if mod then mod.OnMouseMove() end
 end
@@ -838,9 +470,7 @@ function HandleTouchBegin(eventType, eventData)
         Intro.Skip()
         return
     end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PhaseIntro.IsActive() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local x = eventData["X"]:GetInt()
     local y = eventData["Y"]:GetInt()
     local touchID = eventData["TouchID"]:GetInt()
@@ -850,9 +480,7 @@ end
 
 function HandleTouchMove(eventType, eventData)
     if Intro.IsActive() then return end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PhaseIntro.IsActive() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local x = eventData["X"]:GetInt()
     local y = eventData["Y"]:GetInt()
     local touchID = eventData["TouchID"]:GetInt()
@@ -862,9 +490,7 @@ end
 
 function HandleTouchEnd(eventType, eventData)
     if Intro.IsActive() then return end
-    if PhaseOverlay.IsTransitioning() then return end
-    if PhaseIntro.IsActive() then return end
-    if PauseMenu.IsVisible() then return end
+    if IsGameplayBlocked() then return end
     local x = eventData["X"]:GetInt()
     local y = eventData["Y"]:GetInt()
     local touchID = eventData["TouchID"]:GetInt()
@@ -876,7 +502,7 @@ end
 function HandleNanoVGRender(eventType, eventData)
     local vg = NVG.Get()
     if not vg then return end
-    
+
     -- 开场动画激活时，只渲染视频画面
     if Intro.IsActive() then
         local w = graphics:GetWidth()
@@ -889,7 +515,7 @@ function HandleNanoVGRender(eventType, eventData)
         nvgEndFrame(vg)
         return
     end
-    
+
     -- 环节说明界面显示中不渲染游戏状态
     if not PhaseIntro.IsActive() then
         local mod = GetActiveModule()
@@ -900,7 +526,7 @@ function HandleNanoVGRender(eventType, eventData)
     local w = graphics:GetWidth()
     local h = graphics:GetHeight()
     local dpr = graphics:GetDPR()
-    
+
     nvgBeginFrame(vg, w, h, 1.0)
     nvgScale(vg, dpr, dpr)
     PhaseOverlay.Render(vg)

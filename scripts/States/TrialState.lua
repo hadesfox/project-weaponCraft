@@ -12,6 +12,7 @@ local Config = require("Config")
 local NVG = require("NVG")
 local KeyBindings = require("KeyBindings")
 local GameSettings = require("GameSettings")
+local Analyzer = require("Drawing.Analyzer")
 local Slime = require("Trial.Slime")
 local Renderer = require("Trial.Renderer")
 local VirtualPad = require("Trial.VirtualPad")
@@ -63,8 +64,6 @@ local transformAnim_ = 0          -- 变形动画计时
 -- 武器绘图数据（玩家手绘 → 武器贴图）
 -- ============================================================================
 local weaponStrokes_ = {}    -- 归一化后的笔画（中心在0,0，缩放到武器尺寸）
-local weaponBounds_ = { minX = 0, minY = 0, maxX = 1, maxY = 1 }
-local weaponScale_ = 1.0     -- 笔画缩放系数
 
 -- ============================================================================
 -- 场景
@@ -120,6 +119,7 @@ local hudLastTimer_ = -1
 local hudLastDmg_ = -1
 local hudLastScore_ = -1
 local hudLastCombo_ = -1
+local hudLastAttackName_ = nil
 
 -- 敌人贴图
 local enemyImage_ = nil
@@ -256,9 +256,9 @@ function TrialState.Enter(gameData, onComplete)
     
     -- 预加载渲染器 NanoVG 图片句柄
     Renderer.Preload(NVG.Get())
-    
-    -- 加载主角贴图（待机帧）
-    playerImage_ = nvgCreateImage(NVG.Get(), Config.Trial.PlayerImage, 0)
+
+    -- 主角贴图（待机帧）与木桩共用同一份资源，由 Renderer 统一持有
+    playerImage_ = Renderer.GetCharacterImage()
     -- 加载跑步动画帧（4帧完整循环：右腿前→过渡→左腿前→过渡）
     local runFramePaths = Config.Trial.RunFrames
     playerRunFrames_ = {}
@@ -282,27 +282,39 @@ function TrialState.Enter(gameData, onComplete)
     -- 初始化战斗系统（攻击、木桩AI、武器碰撞）
     dummyAttacks_ = Config.Attacks.SWORD
     Combat.Init({
-        player = player_,
-        dummy = dummy_,
-        targets = targets_,
-        hitEffects = hitEffects_,
-        getCombo = function() return combo_ end,
-        setCombo = function(v) combo_ = v; comboTimer_ = 0 end,
-        getScore = function() return score_ end,
-        setScore = function(v) score_ = v end,
-        getPhysScale = function() return physScale_ end,
-        getScreenW = function() return screenW_ end,
-        getGameData = function() return gameData_ end,
-        getMaterialEffect = function() return materialEffect_ end,
-        getMaterialAtkMod = function() return materialAtkMod_ end,
-        getMaterialSpdMod = function() return materialSpdMod_ end,
-        getGrowthBonus = function() return growthBonus_ end,
-        setGrowthBonus = function(v) growthBonus_ = v end,
-        getTotalDamage = function() return trialTotalDamage_ end,
-        setTotalDamage = function(v) trialTotalDamage_ = v end,
-        getAttacks = function() return attacks_ end,
-        getDummyAttacks = function() return dummyAttacks_ end,
-        isTrialEnded = function() return trialEnded_ end,
+        entities = {
+            player = player_,
+            dummy = dummy_,
+            targets = targets_,
+            hitEffects = hitEffects_,
+        },
+        score = {
+            getCombo = function() return combo_ end,
+            setCombo = function(v) combo_ = v; comboTimer_ = 0 end,
+            getScore = function() return score_ end,
+            setScore = function(v) score_ = v end,
+            getTotalDamage = function() return trialTotalDamage_ end,
+            setTotalDamage = function(v) trialTotalDamage_ = v end,
+        },
+        gameData = {
+            getGameData = function() return gameData_ end,
+            getMaterialEffect = function() return materialEffect_ end,
+            getMaterialAtkMod = function() return materialAtkMod_ end,
+            getMaterialSpdMod = function() return materialSpdMod_ end,
+            getGrowthBonus = function() return growthBonus_ end,
+            setGrowthBonus = function(v) growthBonus_ = v end,
+        },
+        attacks = {
+            getAttacks = function() return attacks_ end,
+            getDummyAttacks = function() return dummyAttacks_ end,
+        },
+        config = {
+            getPhysScale = function() return physScale_ end,
+            getScreenW = function() return screenW_ end,
+        },
+        state = {
+            isTrialEnded = function() return trialEnded_ end,
+        },
     })
     
     local weaponType = gameData_.weaponData and gameData_.weaponData.type or "UNKNOWN"
@@ -349,7 +361,7 @@ local function NormalizeStrokesToCenter(strokes, targetSize)
 end
 
 --- 准备武器笔画（归一化到以原点为中心的坐标）
---- 复合武器时，将闭合结构分离到两个形态
+--- 复合武器时，将闭合结构分离到两个形态（分组逻辑与 Analyzer 同源）
 PrepareWeaponStrokes = function()
     weaponStrokes_ = {}
     formStrokes_ = { {}, {} }
@@ -360,64 +372,30 @@ PrepareWeaponStrokes = function()
     local isComp = gameData_.weaponData and gameData_.weaponData.isComposite or false
     
     if isComp then
-        -- 复合武器：将闭合结构分配到两个形态
-        local closedStrokes = {}
-        for i = 1, #strokes do
-            if strokes[i].closed then
-                closedStrokes[#closedStrokes + 1] = strokes[i]
-            end
-        end
+        -- 复合武器：闭合结构按奇偶交替分配到两个形态（渲染仅用闭合结构）
+        local group1, group2, closedCount = Analyzer.SplitCompositeForms(strokes, false)
         
-        if #closedStrokes >= 2 then
-            -- 分配：第一个闭合结构 → 形态1，第二个 → 形态2
-            -- 如果超过2个，交替分配
-            local group1 = {}
-            local group2 = {}
-            for i = 1, #closedStrokes do
-                if i % 2 == 1 then
-                    group1[#group1 + 1] = closedStrokes[i]
-                else
-                    group2[#group2 + 1] = closedStrokes[i]
-                end
-            end
-            
+        if closedCount >= 2 then
             local targetSize = 60
             formStrokes_[1] = NormalizeStrokesToCenter(group1, targetSize)
             formStrokes_[2] = NormalizeStrokesToCenter(group2, targetSize)
             
             -- 默认显示形态1
             weaponStrokes_ = formStrokes_[1]
-            weaponScale_ = targetSize / 60  -- 归一化后的比例
         else
             -- 只有1个闭合结构：整体作为统一笔画（退化为普通武器渲染）
-            local allNorm, scale = NormalizeStrokesToCenter(strokes, 60)
+            local allNorm = NormalizeStrokesToCenter(strokes, 60)
             weaponStrokes_ = allNorm
-            weaponScale_ = scale
             formStrokes_[1] = allNorm
             formStrokes_[2] = allNorm
         end
     else
         -- 非复合武器：所有笔画统一归一化
-        local allNorm, scale = NormalizeStrokesToCenter(strokes, 60)
+        local allNorm = NormalizeStrokesToCenter(strokes, 60)
         weaponStrokes_ = allNorm
-        weaponScale_ = scale
         formStrokes_[1] = allNorm
         formStrokes_[2] = allNorm
     end
-    
-    -- 计算整体包围盒（用于其他用途）
-    local allMinX, allMinY = math.huge, math.huge
-    local allMaxX, allMaxY = -math.huge, -math.huge
-    for i = 1, #strokes do
-        local pts = strokes[i].points
-        for j = 1, #pts do
-            allMinX = math.min(allMinX, pts[j].x)
-            allMinY = math.min(allMinY, pts[j].y)
-            allMaxX = math.max(allMaxX, pts[j].x)
-            allMaxY = math.max(allMaxY, pts[j].y)
-        end
-    end
-    weaponBounds_ = { minX = allMinX, minY = allMinY, maxX = allMaxX, maxY = allMaxY }
     
     print("[TrialState] Weapon strokes: " .. #weaponStrokes_ .. " | Composite forms: " .. #formStrokes_[1] .. " / " .. #formStrokes_[2])
 end
@@ -456,17 +434,19 @@ SetupTransformSystem = function()
     Combat.StopAttack()
 end
 
+-- 互补类型映射（模块级常量，避免每次调用重建表）
+local COMPLEMENTARY_TYPES = {
+    SWORD = "SHIELD",
+    AXE = "HOOK",
+    SPEAR = "SWORD",
+    SHIELD = "SPEAR",
+    HOOK = "AXE",
+    UNKNOWN = "SWORD",
+}
+
 --- 根据主武器类型获取互补类型
 GetComplementaryType = function(primary)
-    local mapping = {
-        SWORD = "SHIELD",
-        AXE = "HOOK",
-        SPEAR = "SWORD",
-        SHIELD = "SPEAR",
-        HOOK = "AXE",
-        UNKNOWN = "SWORD",
-    }
-    return mapping[primary] or "SWORD"
+    return COMPLEMENTARY_TYPES[primary] or "SWORD"
 end
 
 --- 执行变形
@@ -494,11 +474,7 @@ end
 
 --- 离开试炼状态
 function TrialState.Leave()
-    -- ① 释放 GPU 纹理
-    if playerImage_ and playerImage_ ~= 0 then
-        nvgDeleteImage(NVG.Get(), playerImage_)
-        playerImage_ = nil
-    end
+    -- ① 释放 GPU 纹理（角色贴图由 Renderer.ReleaseImages 统一释放）
     if enemyImage_ and enemyImage_ ~= 0 then
         nvgDeleteImage(NVG.Get(), enemyImage_)
         enemyImage_ = nil
@@ -592,7 +568,7 @@ RecalcPlatforms = function()
         }
     end
     
-    -- 木桩（尺寸按 physScale_ 缩放，保留移动后的位置）
+    -- 木桩（尺寸按 physScale_ 缩放，保留移动后的位置与动画状态）
     dummy_ = {
         x = dummy_ and dummy_.x or screenW_ * dummyDef_.rx,
         y = groundY_,
@@ -603,6 +579,7 @@ RecalcPlatforms = function()
         hp = dummy_ and dummy_.hp or Config.Combat.DummyHP,
         maxHp = Config.Combat.DummyHP,
         alive = dummy_ and dummy_.alive ~= false,
+        moveTime = dummy_ and (dummy_.moveTime or 0) or 0,
     }
 end
 
@@ -717,7 +694,7 @@ function TrialState.BuildUI()
                         children = {
                             UI.Label {
                                 id = "trialWeaponLabel",
-                                text = wd and (wd.typeInfo.icon .. " " .. wd.name) or "未知武器",
+                                text = (wd and wd.typeInfo) and (wd.typeInfo.icon .. " " .. wd.name) or "未知武器",
                                 fontSize = 13,
                                 fontColor = Config.Colors.TextLight,
                             },
@@ -816,6 +793,7 @@ function TrialState.BuildUI()
     hudLastDmg_ = -1
     hudLastScore_ = -1
     hudLastCombo_ = -1
+    hudLastAttackName_ = nil
     return uiRoot_
 end
 
@@ -1137,7 +1115,11 @@ UpdateHUD = function()
     if hudAttackLabel_ then
         local curAtk = Combat.GetCurrentAttack()
         if curAtk then
-            hudAttackLabel_:SetText("招式: " .. curAtk.name)
+            local atkName = "招式: " .. curAtk.name
+            if atkName ~= hudLastAttackName_ then
+                hudLastAttackName_ = atkName
+                hudAttackLabel_:SetText(atkName)
+            end
         end
     end
 

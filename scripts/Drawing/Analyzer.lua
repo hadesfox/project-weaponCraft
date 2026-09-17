@@ -17,15 +17,14 @@ local ClassifyWeapon
 
 --- 分析所有笔画，返回武器类型和属性
 ---@param strokes table[] 笔画数组
----@return table 分析结果 {type, features, isComposite, shapeCount}
+---@return table 分析结果 {type, isComposite, form1Type, form2Type, shapeCount, ...}
 function Analyzer.Analyze(strokes)
     if not strokes or #strokes == 0 then
-        return { type = "UNKNOWN", features = {}, isComposite = false, shapeCount = 0 }
+        return { type = "UNKNOWN", isComposite = false, shapeCount = 0 }
     end
     
     local result = {
         type = "UNKNOWN",
-        features = {},
         isComposite = false,
         shapeCount = #strokes,
         bounds = {},       -- 每个笔画的包围盒
@@ -70,32 +69,8 @@ function Analyzer.Analyze(strokes)
     -- 武器类型识别
     if result.isComposite then
         -- 变形武器：将笔画拆分为两组，分别独立判定类型
-        local closedStrokes = {}
-        local openStrokes = {}
-        for i = 1, #strokes do
-            if strokes[i].closed then
-                closedStrokes[#closedStrokes + 1] = strokes[i]
-            else
-                openStrokes[#openStrokes + 1] = strokes[i]
-            end
-        end
-        
-        -- 按奇偶分组（与 TrialState.PrepareWeaponStrokes 一致）
-        local group1, group2 = {}, {}
-        for i = 1, #closedStrokes do
-            if i % 2 == 1 then
-                group1[#group1 + 1] = closedStrokes[i]
-            else
-                group2[#group2 + 1] = closedStrokes[i]
-            end
-        end
-        -- 开放笔画作为连接件，两组都包含以提供上下文
-        for i = 1, #openStrokes do
-            group1[#group1 + 1] = openStrokes[i]
-            group2[#group2 + 1] = openStrokes[i]
-        end
-        
-        -- 分别分类
+        -- 开放笔画作为连接件加入两组，为分类提供上下文
+        local group1, group2 = Analyzer.SplitCompositeForms(strokes, true)
         result.form1Type = Analyzer.ClassifySubset(group1)
         result.form2Type = Analyzer.ClassifySubset(group2)
         -- 整体类型取 form1 作为主类型
@@ -173,9 +148,35 @@ CountSharpPoints = function(strokes)
     return sharpCount
 end
 
+--- 将复合武器的笔画拆分为两个形态组（唯一实现，识别与试炼场渲染共用，防止两处分组逻辑漂移）
+--- 闭合结构按出现顺序奇偶交替分配到两组；开放笔画按参数决定是否作为连接件共享
+---@param strokes table[] 笔画数组
+---@param includeOpenStrokes boolean 识别时传 true（提供上下文）；仅渲染形态结构时传 false
+---@return table[] group1 形态一笔画组
+---@return table[] group2 形态二笔画组
+---@return number closedCount 闭合笔画总数
+function Analyzer.SplitCompositeForms(strokes, includeOpenStrokes)
+    local group1, group2 = {}, {}
+    local closedCount = 0
+    for i = 1, #strokes do
+        local stroke = strokes[i]
+        if stroke.closed then
+            closedCount = closedCount + 1
+            if closedCount % 2 == 1 then
+                group1[#group1 + 1] = stroke
+            else
+                group2[#group2 + 1] = stroke
+            end
+        elseif includeOpenStrokes then
+            group1[#group1 + 1] = stroke
+            group2[#group2 + 1] = stroke
+        end
+    end
+    return group1, group2, closedCount
+end
+
 --- 检测复合武器（隐藏机制）
---- 条件：2-3个独立形状 + 至少1个闭合形状 + 形状间有连接趋势
-DetectComposite = function(strokes, result)
+--- 条件：2-3个独立形状 + 至少1个闭合形状 + 形状间有连接趋势DetectComposite = function(strokes, result)
     -- 至少2个笔画
     if #strokes < 2 then return false end
     

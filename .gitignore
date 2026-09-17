@@ -4,6 +4,7 @@ dist/
 .cli/
 logs/
 *.log
+*.hash
 logs/.nfs*
 .sce/logs/
 .sce/build/build_steps/__pycache__/
@@ -12,6 +13,7 @@ logs/.nfs*
 .tmp/
 *.crswap
 .DS_Store
+Thumbs.db
 
 # OSS util
 .ossutil_checkpoint/
