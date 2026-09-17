@@ -5,6 +5,7 @@
 local Config = require("Config")
 local NVG = require("NVG")
 local Slime = require("Trial.Slime")
+local Combat = require("Trial.Combat")
 
 local Renderer = {}
 
@@ -13,27 +14,11 @@ local BG_IMAGE_PATH = "image/kzpncvhk5eq10kyyiudqnhs-20260531125017.png"
 local bgImage_ = nil
 local bgImageFailed_ = false  -- 加载失败标记，避免每帧重试
 
--- 锻造师贴图（木桩替代）
-local DUMMY_IMAGE_PATH = "image/主角_锻造师_20260530003547.png"
-local dummyImage_ = nil
-local dummyImageFailed_ = false  -- 加载失败标记
-local dummyImageAspect_ = 1.0  -- 图片宽高比 (w/h)
-
---- 计算突刺攻击长度（纯数学函数，从TrialState提取）
---- @param progress number 攻击进度 0~1
---- @param attackRange number 攻击范围
---- @param physScale number 物理缩放
---- @return number
-local function GetThrustLength(progress, attackRange, physScale)
-    local len = attackRange * physScale
-    if progress < 0.3 then
-        return len * (progress / 0.3)
-    elseif progress < 0.7 then
-        return len
-    else
-        return len * (1.0 - (progress - 0.7) / 0.3)
-    end
-end
+-- 锻造师角色贴图（玩家与木桩共用同一资源，仅加载一份，避免显存翻倍）
+-- 路径统一由 Config.Trial.PlayerImage 提供（单一事实来源）
+local characterImage_ = nil
+local characterImageFailed_ = false  -- 加载失败标记
+local characterImageAspect_ = 1.0   -- 图片宽高比 (w/h)
 
 --- 释放所有 NVG 图片资源（在视频播放前调用，腾出 GPU 内存）
 --- @param vg userdata
@@ -43,11 +28,11 @@ function Renderer.ReleaseImages(vg)
     end
     bgImage_ = nil
     bgImageFailed_ = false
-    if dummyImage_ and dummyImage_ ~= 0 then
-        nvgDeleteImage(vg, dummyImage_)
+    if characterImage_ and characterImage_ ~= 0 then
+        nvgDeleteImage(vg, characterImage_)
     end
-    dummyImage_ = nil
-    dummyImageFailed_ = false
+    characterImage_ = nil
+    characterImageFailed_ = false
 end
 
 --- 预加载所有图片资源（在 Enter 时调用，避免渲染时卡顿）
@@ -55,18 +40,30 @@ end
 function Renderer.Preload(vg)
     if not bgImage_ then
         bgImage_ = nvgCreateImage(vg, BG_IMAGE_PATH, 0)
-    end
-    if not dummyImage_ then
-        dummyImage_ = nvgCreateImage(vg, DUMMY_IMAGE_PATH, 0)
-        if dummyImage_ and dummyImage_ > 0 then
-            local iw = IntVector2()
-            local ih = IntVector2()
-            nvgImageSize(vg, dummyImage_, iw, ih)
-            if ih.x > 0 then
-                dummyImageAspect_ = iw.x / ih.x
-            end
+        if not bgImage_ or bgImage_ == 0 then
+            bgImage_ = nil
+            bgImageFailed_ = true
         end
     end
+    if not characterImage_ then
+        characterImage_ = nvgCreateImage(vg, Config.Trial.PlayerImage, 0)
+        if characterImage_ and characterImage_ > 0 then
+            -- nvgImageSize 全项目统一使用返回值风格（见 RenderPlayerSprite）
+            local iw, ih = nvgImageSize(vg, characterImage_)
+            if iw and ih and ih > 0 then
+                characterImageAspect_ = iw / ih
+            end
+        else
+            characterImage_ = nil
+            characterImageFailed_ = true
+        end
+    end
+end
+
+--- 获取角色贴图句柄（玩家与木桩共用，调用前需先 Preload）
+--- @return number|nil
+function Renderer.GetCharacterImage()
+    return characterImage_
 end
 
 --- 背景图
@@ -196,17 +193,17 @@ end
 function Renderer.RenderDummy(vg, S)
     if not S.dummy then return end
 
-    -- 懒加载贴图并获取宽高比（失败后不再重试）
-    if not dummyImage_ and not dummyImageFailed_ then
-        dummyImage_ = nvgCreateImage(vg, DUMMY_IMAGE_PATH, 0)
-        if dummyImage_ and dummyImage_ ~= 0 then
-            local imgW, imgH = nvgImageSize(vg, dummyImage_)
-            if imgH and imgH > 0 then
-                dummyImageAspect_ = imgW / imgH
+    -- 懒加载兜底（正常路径已在 Preload 完成，失败后不再重试）
+    if not characterImage_ and not characterImageFailed_ then
+        characterImage_ = nvgCreateImage(vg, Config.Trial.PlayerImage, 0)
+        if characterImage_ and characterImage_ ~= 0 then
+            local imgW, imgH = nvgImageSize(vg, characterImage_)
+            if imgW and imgH and imgH > 0 then
+                characterImageAspect_ = imgW / imgH
             end
         else
-            dummyImage_ = nil
-            dummyImageFailed_ = true
+            characterImage_ = nil
+            characterImageFailed_ = true
         end
     end
 
@@ -214,21 +211,21 @@ function Renderer.RenderDummy(vg, S)
     local dy = S.dummy.y
     local dh = S.dummy.height
     -- 以高度为基准，按图片真实宽高比计算渲染宽度
-    local dw = dh * dummyImageAspect_
+    local dw = dh * characterImageAspect_
 
     local shakeX = 0
     if S.dummy.hitAnim > 0 then
         shakeX = math.sin(S.dummy.hitAnim * 20) * 4 * S.dummy.hitAnim * S.dummy.hitDir
     end
 
-    -- 移动时的上下晃动（走路动画）
+    -- 移动时的上下晃动（走路动画，使用 dt 累计的 moveTime 保证帧率无关）
     local bobY = 0
     if S.dummyMoving then
-        bobY = math.sin(os.clock() * 12) * 3 * S.physScale
+        bobY = math.sin((S.dummy.moveTime or 0) * 12) * 3 * S.physScale
     end
 
     -- 用锻造师贴图渲染（朝向跟随攻击方向）
-    if dummyImage_ and dummyImage_ ~= 0 then
+    if characterImage_ and characterImage_ ~= 0 then
         nvgSave(vg)
         -- 以脚底中心为锚点，翻转朝向
         local anchorX = dx + shakeX
@@ -240,7 +237,7 @@ function Renderer.RenderDummy(vg, S)
         end
         local drawX = -dw / 2
         local drawY = -dh
-        local imgPat = nvgImagePattern(vg, drawX, drawY, dw, dh, 0, dummyImage_, 1.0)
+        local imgPat = nvgImagePattern(vg, drawX, drawY, dw, dh, 0, characterImage_, 1.0)
         nvgBeginPath(vg)
         nvgRect(vg, drawX, drawY, dw, dh)
         nvgFillPaint(vg, imgPat)
@@ -274,7 +271,7 @@ end
 --- @param wc table 武器颜色
 function Renderer.RenderThrustAttack(vg, S, atk, progress, originX, originY, wc)
     local dir = S.player.facingRight and 1 or -1
-    local len = GetThrustLength(progress, atk.range, S.physScale)
+    local len = Combat.GetThrustLength(atk, progress, S.physScale)
     local tipX = originX + dir * len
     local tipY = originY
 
@@ -306,20 +303,11 @@ end
 --- @param wc table 武器颜色
 function Renderer.RenderSwingAttack(vg, S, atk, progress, originX, originY, wc)
     local range = atk.range * S.physScale
-    local easedProgress = 1.0 - (1.0 - progress) * (1.0 - progress)
+    -- 轨迹终点与角度统一来自 Combat（与碰撞判定同源）
+    local tipX, tipY, currentAngle = Combat.ComputeAttackTip(atk, progress, originX, originY, S.player.facingRight, S.physScale)
+    local easedProgress = Combat.GetSwingEasedProgress(progress)
     local arcDir = (atk.direction or 1)
     local startAngle = math.rad(atk.startAngle or -60)
-    local sweepAngle = math.rad(atk.arc) * arcDir * easedProgress
-
-    local currentAngle
-    if S.player.facingRight then
-        currentAngle = startAngle + sweepAngle
-    else
-        currentAngle = math.pi - (startAngle + sweepAngle)
-    end
-
-    local tipX = originX + math.cos(currentAngle) * range
-    local tipY = originY + math.sin(currentAngle) * range
 
     -- 挥动轨迹
     local trailAlpha = math.floor((1 - progress) * 40)

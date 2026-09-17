@@ -6,6 +6,7 @@
 local UI = require("urhox-libs/UI")
 local Config = require("Config")
 local NVG = require("NVG")
+local BGM = require("BGM")
 local KeyBindings = require("KeyBindings")
 local GameSettings = require("GameSettings")
 local PhaseRenderers = require("Forge.PhaseRenderers")
@@ -113,6 +114,7 @@ local OnForgeInput
 local OnForgeInputRelease
 local GetGrindZoneAtPos
 local HandleGrindDrag
+local AdvanceGrindSequence
 
 
 -- 阶段切换回调（通知外部倒数系统）
@@ -666,6 +668,29 @@ GetGrindZoneAtPos = function(lx, ly)
     return 0
 end
 
+--- 砥砺序列推进（按键与拖动共用）：命中当前期待区域 → 前进，完成一个来回计数+1
+AdvanceGrindSequence = function()
+    grindKeyIndex_ = grindKeyIndex_ + grindDirection_
+    grindFlash_ = 1.0
+    if grindSource_ and grindSound_ then
+        grindSource_.gain = 0.7
+        grindSource_:Play(grindSound_)
+        BGM.DuckForSFX(0.4)
+    end
+    -- 到达右端，切换为反向
+    if grindKeyIndex_ > #GRIND_KEYS then
+        grindDirection_ = -1
+        grindKeyIndex_ = #GRIND_KEYS
+    -- 到达左端（完成一个来回），切换为正向，计数+1
+    elseif grindKeyIndex_ < 1 then
+        grindDirection_ = 1
+        grindKeyIndex_ = 1
+        grindCount_ = grindCount_ + 1
+        grindLastDragZone_ = 0  -- 完成一轮后重置（对按键路径无副作用）
+        print("[Forge/Grind] Completed cycle #" .. grindCount_)
+    end
+end
+
 --- 处理砥砺拖动：鼠标/触摸进入新的按键区域时触发（来回滑动）
 HandleGrindDrag = function(lx, ly)
     if currentPhase_ ~= PHASE_GRIND or grindDone_ then return end
@@ -678,24 +703,7 @@ HandleGrindDrag = function(lx, ly)
 
     -- 来回滑动逻辑：正向 1→2→3，到底反向 3→2→1，再正向，一个来回算一次
     if zone == grindKeyIndex_ then
-        grindKeyIndex_ = grindKeyIndex_ + grindDirection_
-        grindFlash_ = 1.0
-        if grindSource_ and grindSound_ then
-            grindSource_.gain = 0.7
-            grindSource_:Play(grindSound_)
-            BGM.DuckForSFX(0.4)
-        end
-        -- 到达右端，切换为反向
-        if grindKeyIndex_ > #GRIND_KEYS then
-            grindDirection_ = -1
-            grindKeyIndex_ = #GRIND_KEYS
-        -- 到达左端（完成一个来回），切换为正向，计数+1
-        elseif grindKeyIndex_ < 1 then
-            grindDirection_ = 1
-            grindKeyIndex_ = 1
-            grindCount_ = grindCount_ + 1
-            grindLastDragZone_ = 0  -- 完成一轮后重置
-        end
+        AdvanceGrindSequence()
     end
 end
 
@@ -797,28 +805,11 @@ function ForgeState.OnKeyDown(key)
     -- 砥砺阶段：按键处理（来回滑动：J→K→L→K→J 为一轮）
     if currentPhase_ == PHASE_GRIND and not grindDone_ then
         local grindIdx = KeyBindings.GetGrindIndex(key)
-        
+
         if grindIdx then
             if grindIdx == grindKeyIndex_ then
-                -- 按对了，播放磨刀音效
-                grindKeyIndex_ = grindKeyIndex_ + grindDirection_
-                grindFlash_ = 1.0
-                if grindSource_ and grindSound_ then
-                    grindSource_.gain = 0.7
-                    grindSource_:Play(grindSound_)
-                    BGM.DuckForSFX(0.4)
-                end
-                -- 到达右端，切换为反向
-                if grindKeyIndex_ > #GRIND_KEYS then
-                    grindDirection_ = -1
-                    grindKeyIndex_ = #GRIND_KEYS
-                -- 到达左端（完成一个来回），切换为正向，计数+1
-                elseif grindKeyIndex_ < 1 then
-                    grindDirection_ = 1
-                    grindKeyIndex_ = 1
-                    grindCount_ = grindCount_ + 1
-                    print("[Forge/Grind] Completed cycle #" .. grindCount_)
-                end
+                -- 按对了，推进序列（与拖动共用同一逻辑）
+                AdvanceGrindSequence()
             else
                 -- 按错了，重置方向和序列
                 grindKeyIndex_ = 1

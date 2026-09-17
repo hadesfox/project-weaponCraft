@@ -33,9 +33,6 @@ local dummyAttacks_ = {}
 local dummyMoving_ = false
 local dummyVx_ = 0
 
-local DUMMY_ATTACK_INTERVAL_MIN = 0.4
-local DUMMY_ATTACK_INTERVAL_MAX = 0.8
-
 -- 武器碰撞
 local weaponClashAnim_ = 0
 local weaponClashX_ = 0
@@ -82,55 +79,20 @@ local ctx_ = {
 -- ============================================================================
 
 --- 初始化战斗系统
---- @param ctx table 游戏上下文（支持两种格式：旧格式兼容，新格式分组）
---- 新格式: { entities, score, gameData, attacks, config, state }
---- 旧格式: { player, dummy, targets, hitEffects, getCombo, setCombo, getScore, setScore, getPhysScale, getScreenW, getGameData, getMaterialEffect, getMaterialAtkMod, getGrowthBonus, setGrowthBonus, getTotalDamage, setTotalDamage, getAttacks, isTrialEnded, getDummyAttacks }
+--- @param ctx table 游戏上下文（分组格式）：
+--- { entities: { player, dummy, targets, hitEffects },
+---   score: { getCombo, setCombo, getScore, setScore, getTotalDamage, setTotalDamage },
+---   gameData: { getGameData, getMaterialEffect, getMaterialAtkMod, getMaterialSpdMod, getGrowthBonus, setGrowthBonus },
+---   attacks: { getAttacks, getDummyAttacks },
+---   config: { getPhysScale, getScreenW },
+---   state: { isTrialEnded } }
 function Combat.Init(ctx)
-    -- 支持新旧两种格式
-    if ctx.entities then
-        -- 新格式：已分组
-        ctx_.entities = ctx.entities
-        ctx_.score = ctx.score
-        ctx_.gameData = ctx.gameData
-        ctx_.attacks = ctx.attacks
-        ctx_.config = ctx.config
-        ctx_.state = ctx.state
-    else
-        -- 旧格式：扁平结构，向后兼容
-        ctx_.entities = {
-            player = ctx.player,
-            dummy = ctx.dummy,
-            targets = ctx.targets,
-            hitEffects = ctx.hitEffects,
-        }
-        ctx_.score = {
-            getCombo = ctx.getCombo,
-            setCombo = ctx.setCombo,
-            getScore = ctx.getScore,
-            setScore = ctx.setScore,
-            getTotalDamage = ctx.getTotalDamage,
-            setTotalDamage = ctx.setTotalDamage,
-        }
-        ctx_.gameData = {
-            getGameData = ctx.getGameData,
-            getMaterialEffect = ctx.getMaterialEffect,
-            getMaterialAtkMod = ctx.getMaterialAtkMod,
-            getMaterialSpdMod = ctx.getMaterialSpdMod,
-            getGrowthBonus = ctx.getGrowthBonus,
-            setGrowthBonus = ctx.setGrowthBonus,
-        }
-        ctx_.attacks = {
-            getAttacks = ctx.getAttacks,
-            getDummyAttacks = ctx.getDummyAttacks,
-        }
-        ctx_.config = {
-            getPhysScale = ctx.getPhysScale,
-            getScreenW = ctx.getScreenW,
-        }
-        ctx_.state = {
-            isTrialEnded = ctx.isTrialEnded,
-        }
-    end
+    ctx_.entities = ctx.entities
+    ctx_.score = ctx.score
+    ctx_.gameData = ctx.gameData
+    ctx_.attacks = ctx.attacks
+    ctx_.config = ctx.config
+    ctx_.state = ctx.state
     
     attacks_ = ctx_.attacks.getAttacks()
     dummyAttacks_ = ctx_.attacks.getDummyAttacks()
@@ -207,6 +169,75 @@ function Combat.IsDummyMoving() return dummyMoving_ end
 function Combat.GetDummyVx() return dummyVx_ end
 function Combat.IsDummyFacingRight() return dummyFacingRight_ end
 function Combat.GetDummyWeapon() return dummyWeapon_ end
+
+-- ============================================================================
+-- 攻击轨迹计算（碰撞判定与渲染共用的唯一实现，防止两者不同步）
+-- ============================================================================
+
+--- 突刺缓动类型
+local THRUST_EASING_ENVELOPE = "envelope"  -- 玩家突刺：伸出/保持/收回三段包络
+local THRUST_EASING_SINE = "sine"          -- 木桩突刺：正弦包络
+
+--- 计算突刺伸出长度（玩家包络型）
+---@param atk table 攻击配置
+---@param progress number 攻击进度 0~1
+---@param physScale number 物理缩放
+---@return number
+function Combat.GetThrustLength(atk, progress, physScale)
+    local len = atk.range * physScale
+    if progress < 0.3 then
+        return len * (progress / 0.3)
+    elseif progress < 0.7 then
+        return len
+    else
+        return len * (1.0 - (progress - 0.7) / 0.3)
+    end
+end
+
+--- 挥砍缓动进度（easeOut：出手快、收尾慢）
+---@param progress number 攻击进度 0~1
+---@return number
+function Combat.GetSwingEasedProgress(progress)
+    return 1.0 - (1.0 - progress) * (1.0 - progress)
+end
+
+--- 计算攻击轨迹终点（挥砍返回弧线终点与角度，突刺返回伸缩线终点）
+---@param atk table 攻击配置
+---@param progress number 攻击进度 0~1
+---@param originX number 出手点X
+---@param originY number 出手点Y
+---@param facingRight boolean 是否面朝右
+---@param physScale number 物理缩放
+---@param thrustEasing string|nil 突刺缓动：默认 envelope（玩家）；木桩传 "sine"
+---@return number tipX 终点X
+---@return number tipY 终点Y
+---@return number currentAngle 轨迹当前角度
+function Combat.ComputeAttackTip(atk, progress, originX, originY, facingRight, physScale, thrustEasing)
+    if atk.isThrust then
+        local len
+        if thrustEasing == THRUST_EASING_SINE then
+            len = atk.range * physScale * math.sin(progress * math.pi)
+        else
+            len = Combat.GetThrustLength(atk, progress, physScale)
+        end
+        local dir = facingRight and 1 or -1
+        local angle = facingRight and 0 or math.pi
+        return originX + dir * len, originY, angle
+    end
+
+    local easedProgress = Combat.GetSwingEasedProgress(progress)
+    local arcDir = (atk.direction or 1)
+    local startAngle = math.rad(atk.startAngle or -60)
+    local sweepAngle = math.rad(atk.arc) * arcDir * easedProgress
+    local currentAngle
+    if facingRight then
+        currentAngle = startAngle + sweepAngle
+    else
+        currentAngle = math.pi - (startAngle + sweepAngle)
+    end
+    local range = atk.range * physScale
+    return originX + math.cos(currentAngle) * range, originY + math.sin(currentAngle) * range, currentAngle
+end
 
 -- ============================================================================
 -- 玩家攻击逻辑
@@ -315,19 +346,6 @@ local function SegmentToSegmentDist(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)
     return math.min(d1, d2, d3, d4, d5, d6)
 end
 
---- 突刺延伸长度
-local function GetThrustLength(progress, physScale)
-    if not currentAttack_ then return 60 * physScale end
-    local len = currentAttack_.range * physScale
-    if progress < 0.3 then
-        return len * (progress / 0.3)
-    elseif progress < 0.7 then
-        return len
-    else
-        return len * (1.0 - (progress - 0.7) / 0.3)
-    end
-end
-
 --- 命中靶子
 local function HitTarget(index, target, atk, dir)
     attackHitTargets_[index] = true
@@ -408,9 +426,7 @@ function Combat.CheckAttackCollision(progress)
     local range = currentAttack_.range * physScale
 
     if currentAttack_.isThrust then
-        local thrustLen = GetThrustLength(progress, physScale)
-        local tipX = originX + dir * thrustLen
-        local tipY = originY
+        local tipX, tipY = Combat.ComputeAttackTip(currentAttack_, progress, originX, originY, player.facingRight, physScale)
 
         for i = 1, #targets do
             local t = targets[i]
@@ -473,9 +489,8 @@ function Combat.CheckDummyCollision(progress)
 
     local hit = false
     if atk.isThrust then
-        local thrustLen = GetThrustLength(progress, physScale)
-        local tipX = originX + dir * thrustLen
-        local dist = PointToSegmentDist(dCx, dCy, originX, originY, tipX, originY)
+        local tipX, tipY = Combat.ComputeAttackTip(atk, progress, originX, originY, player.facingRight, physScale)
+        local dist = PointToSegmentDist(dCx, dCy, originX, originY, tipX, tipY)
         hit = dist < dRadius + 8
     else
         local dx = dCx - originX
@@ -535,8 +550,8 @@ function Combat.UpdateDummyAttack(dt)
             dummyCurrentAttack_ = nil
             dummyAttackProgress_ = 0
             dummyHitPlayer_ = false
-            dummyAttackCooldown_ = DUMMY_ATTACK_INTERVAL_MIN
-                + math.random() * (DUMMY_ATTACK_INTERVAL_MAX - DUMMY_ATTACK_INTERVAL_MIN)
+            dummyAttackCooldown_ = Config.Combat.DummyAttackIntervalMin
+                + math.random() * (Config.Combat.DummyAttackIntervalMax - Config.Combat.DummyAttackIntervalMin)
         else
             Combat.CheckDummyAttackHitPlayer()
         end
@@ -557,7 +572,9 @@ function Combat.UpdateDummyAttack(dt)
     dummyAttackProgress_ = 0
     dummyHitPlayer_ = false
     dummyAttackStartTime_ = globalTime_
-    dummyAttackDuration_ = 0.15 + math.random() * 0.35  -- 随机攻速 0.15~0.5s
+    -- 随机攻速（区间见 Config.Combat.DummyAttackDuration*）
+    dummyAttackDuration_ = Config.Combat.DummyAttackDurationMin
+        + math.random() * (Config.Combat.DummyAttackDurationMax - Config.Combat.DummyAttackDurationMin)
 end
 
 --- 锻造师移动追击
@@ -579,6 +596,8 @@ function Combat.UpdateDummyMovement(dt)
     end
 
     dummyMoving_ = true
+    -- 累计移动时间供渲染层做走路摆动动画（帧率无关）
+    dummy.moveTime = (dummy.moveTime or 0) + dt
     local speed = Config.Combat.DummyMoveSpeed * physScale
     local dir = dummyFacingRight_ and 1 or -1
     dummyVx_ = dir * speed
@@ -606,29 +625,10 @@ function Combat.CheckDummyAttackHitPlayer()
     local dir = dummyFacingRight_ and 1 or -1
     local originX = dummy.x + dir * 10 * physScale
     local originY = dummy.y - dummy.height * 0.6
-    local range = atk.range * physScale
     local progress = dummyAttackProgress_
 
-    local tipX, tipY
-    if atk.isThrust then
-        local eased = math.sin(progress * math.pi)
-        local thrustLen = range * eased
-        tipX = originX + dir * thrustLen
-        tipY = originY
-    else
-        local easedProgress = 1.0 - (1.0 - progress) * (1.0 - progress)
-        local arcDir = (atk.direction or 1)
-        local startAngle = math.rad(atk.startAngle or -60)
-        local sweepAngle = math.rad(atk.arc) * arcDir * easedProgress
-        local currentAngle
-        if dummyFacingRight_ then
-            currentAngle = startAngle + sweepAngle
-        else
-            currentAngle = math.pi - (startAngle + sweepAngle)
-        end
-        tipX = originX + math.cos(currentAngle) * range
-        tipY = originY + math.sin(currentAngle) * range
-    end
+    -- 木桩突刺使用正弦缓动（保持原有手感）
+    local tipX, tipY = Combat.ComputeAttackTip(atk, progress, originX, originY, dummyFacingRight_, physScale, THRUST_EASING_SINE)
 
     local pw = player.width
     local ph = player.height
@@ -725,30 +725,8 @@ function Combat.UpdateDummyWeapon(dt)
 
     if dummyAttacking_ and dummyCurrentAttack_ then
         local atk = dummyCurrentAttack_
-        local range = atk.range * physScale
-        local progress = dummyAttackProgress_
-
-        if atk.isThrust then
-            local eased = math.sin(progress * math.pi)
-            local thrustLen = range * eased
-            dw.tipX = dw.rootX + dir * thrustLen
-            dw.tipY = dw.rootY
-            dw.angle = dummyFacingRight_ and 0 or math.pi
-        else
-            local easedProgress = 1.0 - (1.0 - progress) * (1.0 - progress)
-            local arcDir = (atk.direction or 1)
-            local startAngle = math.rad(atk.startAngle or -60)
-            local sweepAngle = math.rad(atk.arc) * arcDir * easedProgress
-            local currentAngle
-            if dummyFacingRight_ then
-                currentAngle = startAngle + sweepAngle
-            else
-                currentAngle = math.pi - (startAngle + sweepAngle)
-            end
-            dw.tipX = dw.rootX + math.cos(currentAngle) * range
-            dw.tipY = dw.rootY + math.sin(currentAngle) * range
-            dw.angle = currentAngle
-        end
+        -- 木桩突刺使用正弦缓动（保持原有手感）
+        dw.tipX, dw.tipY, dw.angle = Combat.ComputeAttackTip(atk, dummyAttackProgress_, dw.rootX, dw.rootY, dummyFacingRight_, physScale, THRUST_EASING_SINE)
     else
         local idleAngle = dummyFacingRight_ and (-0.3) or (math.pi + 0.3)
         dw.angle = idleAngle
@@ -767,27 +745,8 @@ function Combat.GetPlayerWeaponCollider(progress)
     local dir = player.facingRight and 1 or -1
     local originX = player.x + player.width / 2 + dir * 10 * physScale
     local originY = player.y + player.height * 0.4
-    local range = atk.range * physScale
 
-    local tipX, tipY
-    if atk.isThrust then
-        local thrustLen = GetThrustLength(progress, physScale)
-        tipX = originX + dir * thrustLen
-        tipY = originY
-    else
-        local easedProgress = 1.0 - (1.0 - progress) * (1.0 - progress)
-        local arcDir = (atk.direction or 1)
-        local startAngle = math.rad(atk.startAngle or -60)
-        local sweepAngle = math.rad(atk.arc) * arcDir * easedProgress
-        local currentAngle
-        if player.facingRight then
-            currentAngle = startAngle + sweepAngle
-        else
-            currentAngle = math.pi - (startAngle + sweepAngle)
-        end
-        tipX = originX + math.cos(currentAngle) * range
-        tipY = originY + math.sin(currentAngle) * range
-    end
+    local tipX, tipY = Combat.ComputeAttackTip(atk, progress, originX, originY, player.facingRight, physScale)
 
     local c = colliderData_
     c.rootX = originX

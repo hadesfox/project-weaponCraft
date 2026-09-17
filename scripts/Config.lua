@@ -20,12 +20,11 @@ Config.States = {
 
 -- 画布配置
 Config.Canvas = {
-    Width = 400,         -- 画布宽度（逻辑像素）
-    Height = 400,        -- 画布高度
-    BrushSize = 4,       -- 默认画笔大小
-    MaxPoints = 2000,    -- 最大采样点数
-    MinPointDistanceSq = 9,   -- 采样最小间距平方（3px²）
-    CloseThresholdSq = 400,   -- 闭合判定距离平方（20px²）
+    ReferenceSize = 400,    -- 参考坐标系边长（笔画存储与识别阈值均基于该尺寸，与实际显示大小解耦）
+    BrushSize = 4,       -- 默认画笔大小（参考坐标系单位）
+    MaxPoints = 2000,    -- 单笔最大采样点数
+    MinPointDistanceSq = 9,   -- 采样最小间距平方（3px²，参考坐标系）
+    CloseThresholdSq = 400,   -- 闭合判定距离平方（20px²，参考坐标系）
     BackgroundColor = { 250, 248, 245, 255 },
     StrokeColor = { 40, 40, 50, 255 },
     GridColor = { 220, 215, 210, 80 },
@@ -50,13 +49,13 @@ Config.Forge = {
     GoodHalf = 0.40,         -- 良好判定区域半宽（占节奏条比例）
     ZoneMargin = 0.40,       -- 判定区域随机范围边距
     GrindDuration = 3.0,     -- 砥砺阶段时长（秒）
-    GrindKeys = { "J", "K", "L" },  -- 砥砺按键序列
     GrindScoreTable = {      -- 砥砺次数→得分映射
         [0] = 10, [1] = 30, [2] = 50, [3] = 65,
         [4] = 80, [5] = 90, [6] = 100,
     },
     GrindMaxCount = 6,       -- 超过此次数按满分计算
     FinishDelay = 1.5,       -- 锻造完成后延迟过渡（秒）
+    -- 砥砺按键序列由 KeyBindings（grind1~grind3）统一管理，此处不再重复定义
 }
 
 -- 试炼场时间选项（秒）
@@ -114,6 +113,10 @@ Config.Combat = {
     DummyMoveSpeed = 150,     -- 锻造师移动速度（px/秒，v1.1.0 加快追击）
     DummyChaseRange = 9999,   -- 锻造师追击范围（超出则不追）
     DummyAttackRange = 80,    -- 锻造师攻击距离（v1.1.0 扩大，惩罚慢武器）
+    DummyAttackIntervalMin = 0.4,  -- 锻造师攻击间隔下限（秒）
+    DummyAttackIntervalMax = 0.8,  -- 锻造师攻击间隔上限（秒）
+    DummyAttackDurationMin = 0.15, -- 锻造师单次攻击时长下限（秒，随机取区间）
+    DummyAttackDurationMax = 0.5,  -- 锻造师单次攻击时长上限（秒）
     HPBarWidth = 50,          -- 血条宽度（基础px，按physScale缩放）
     HPBarHeight = 6,          -- 血条高度
     HPBarOffsetY = -12,       -- 血条在目标头顶的偏移
@@ -235,7 +238,7 @@ Config.Attacks = {
         },
     },
     UNKNOWN = {
-        -- 奇物：仅单招但素材加成最高
+        -- 奇物：仅单招，直接朴素（材质加成与其它类型一致，无专属加成）
         {
             name = "挥击",
             duration = 0.35,

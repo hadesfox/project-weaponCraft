@@ -1,20 +1,24 @@
 -- ============================================================================
 -- Drawing/Canvas.lua - 绘制画布核心逻辑
 -- 处理触摸/鼠标输入，记录笔画数据
+-- 坐标策略：笔画统一存储在 ReferenceSize×ReferenceSize 的参考坐标系中，
+-- 输入时换算、渲染时反算，画布实际尺寸变化（旋转/分辨率切换）后已绘制内容自动跟随缩放
 -- ============================================================================
 
 local Config = require("Config")
 
 local Canvas = {}
 
+local REF_SIZE = Config.Canvas.ReferenceSize
+
 -- 画布状态
-local strokes_ = {}       -- 所有笔画 [{points={{x,y},...}, closed=bool}]
+local strokes_ = {}       -- 所有笔画 [{points={{x,y},...}, closed=bool}]（参考坐标系）
 local currentStroke_ = nil -- 当前正在绘制的笔画
 local isDrawing_ = false
 local canvasX_ = 0        -- 画布在屏幕上的位置（由 UI 布局确定）
 local canvasY_ = 0
-local canvasW_ = Config.Canvas.Width
-local canvasH_ = Config.Canvas.Height
+local canvasW_ = REF_SIZE -- 画布实际显示尺寸（由 SetBounds 更新）
+local canvasH_ = REF_SIZE
 
 -- NanoVG 上下文（从外部设置）
 local nvg_ = nil
@@ -66,16 +70,14 @@ function Canvas.LoadTemplate(templateStrokes)
     isDrawing_ = false
 end
 
---- 获取所有笔画数据
+--- 获取所有笔画数据（参考坐标系，与显示尺寸无关，可直接用于形状分析）
 function Canvas.GetStrokes()
     return strokes_
 end
 
---- 屏幕坐标转画布坐标
-local function ScreenToCanvas(sx, sy)
-    local cx = sx - canvasX_
-    local cy = sy - canvasY_
-    return cx, cy
+--- 屏幕画布坐标 → 参考坐标
+local function CanvasToRef(cx, cy)
+    return cx / canvasW_ * REF_SIZE, cy / canvasH_ * REF_SIZE
 end
 
 --- 判断点是否在画布内
@@ -87,8 +89,8 @@ end
 --- 开始绘制
 function Canvas.OnPointerDown(sx, sy)
     if not IsInCanvas(sx, sy) then return false end
-    
-    local cx, cy = ScreenToCanvas(sx, sy)
+
+    local cx, cy = CanvasToRef(sx - canvasX_, sy - canvasY_)
     isDrawing_ = true
     currentStroke_ = { points = { { x = cx, y = cy } }, closed = false }
     return true
@@ -98,12 +100,12 @@ end
 function Canvas.OnPointerMove(sx, sy)
     if not isDrawing_ or not currentStroke_ then return end
     if not IsInCanvas(sx, sy) then return end
-    
-    local cx, cy = ScreenToCanvas(sx, sy)
+
+    local cx, cy = CanvasToRef(sx - canvasX_, sy - canvasY_)
     local points = currentStroke_.points
     local lastPt = points[#points]
-    
-    -- 最小距离过滤（避免过多采样点）
+
+    -- 最小距离过滤（避免过多采样点，阈值基于参考坐标系保持识别一致性）
     local dx = cx - lastPt.x
     local dy = cy - lastPt.y
     if dx * dx + dy * dy >= Config.Canvas.MinPointDistanceSq then
@@ -210,22 +212,26 @@ function Canvas.Render(vg, offsetX, offsetY)
     nvgStroke(vg)
 end
 
---- 渲染单个笔画
+--- 渲染单个笔画（参考坐标 → 当前画布尺寸）
 RenderStroke = function(vg, stroke, ox, oy)
     local pts = stroke.points
     if #pts < 2 then return end
     
+    -- 参考坐标 → 实际画布坐标的缩放（画布尺寸变化后旧笔画自动跟随）
+    local sx = canvasW_ / REF_SIZE
+    local sy = canvasH_ / REF_SIZE
+
     nvgBeginPath(vg)
-    nvgMoveTo(vg, ox + pts[1].x, oy + pts[1].y)
+    nvgMoveTo(vg, ox + pts[1].x * sx, oy + pts[1].y * sy)
     
     -- 使用贝塞尔曲线平滑
     for i = 2, #pts do
         if i < #pts then
-            local mx = (pts[i].x + pts[i + 1].x) * 0.5
-            local my = (pts[i].y + pts[i + 1].y) * 0.5
-            nvgQuadTo(vg, ox + pts[i].x, oy + pts[i].y, ox + mx, oy + my)
+            local mx = (pts[i].x + pts[i + 1].x) * 0.5 * sx
+            local my = (pts[i].y + pts[i + 1].y) * 0.5 * sy
+            nvgQuadTo(vg, ox + pts[i].x * sx, oy + pts[i].y * sy, ox + mx, oy + my)
         else
-            nvgLineTo(vg, ox + pts[i].x, oy + pts[i].y)
+            nvgLineTo(vg, ox + pts[i].x * sx, oy + pts[i].y * sy)
         end
     end
     
@@ -241,7 +247,7 @@ RenderStroke = function(vg, stroke, ox, oy)
         Config.Canvas.StrokeColor[3],
         Config.Canvas.StrokeColor[4]
     ))
-    nvgStrokeWidth(vg, Config.Canvas.BrushSize)
+    nvgStrokeWidth(vg, Config.Canvas.BrushSize * sx)
     nvgLineCap(vg, NVG_ROUND)
     nvgLineJoin(vg, NVG_ROUND)
     nvgStroke(vg)
