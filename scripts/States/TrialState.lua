@@ -85,6 +85,7 @@ local dummyAttacks_ = {}             -- 锻造师专用攻击组（剑）
 
 -- 材质效果系统
 local materialEffect_ = nil     -- 当前材质效果ID（字符串）
+local materialPenalty_ = nil    -- 当前材质代价ID（字符串）
 local materialAtkMod_ = 0       -- 攻击力修正
 local materialSpdMod_ = 0       -- 攻速修正
 local burnTimer_ = 0            -- 灼烧DOT累计计时
@@ -221,10 +222,20 @@ function TrialState.Enter(gameData, onComplete)
     -- 初始化材质效果
     local mat = gameData_ and gameData_.material or nil
     materialEffect_ = mat and mat.effect or nil
+    materialPenalty_ = mat and mat.penalty or nil
     materialAtkMod_ = mat and mat.atkMod or 0
     materialSpdMod_ = mat and mat.spdMod or 0
     burnTimer_ = 0
     growthBonus_ = 0
+    player_.healShield = 0
+
+    -- 应用材质负面代价（最大生命削减 / 开局扣血）
+    if materialPenalty_ == "hp_minus_10" then
+        player_.maxHp = math.floor(Config.Combat.DummyHP * (1.0 - (Config.Combat.HpMinusPenaltyRate or 0.10)))
+        player_.hp = player_.maxHp
+    elseif materialPenalty_ == "hp_cost_start" then
+        player_.hp = math.max(1, math.floor(player_.maxHp * (1.0 - (Config.Combat.HpCostStartRate or 0.15))))
+    end
     
     -- 初始化分数
     score_ = 0
@@ -514,6 +525,7 @@ function TrialState.Leave()
     dummy_ = nil
     dummyDef_ = nil
     materialEffect_ = nil
+    materialPenalty_ = nil
     uiRoot_ = nil
     gameData_ = nil
     onComplete_ = nil
@@ -842,8 +854,9 @@ function TrialState.Update(dt)
     UpdateTransformAnim(dt)
     CheckWaveClear()
     
-    -- 材质效果：burn（灼烧）- 对木桩造成每秒2%最大HP真伤
-    if materialEffect_ == "burn" and dummy_ and dummy_.alive then
+    -- 材质效果：burn（灼烧）- 命中木桩后在持续时间内每秒造成2%最大HP真伤
+    if materialEffect_ == "burn" and dummy_ and dummy_.alive and (dummy_.burnRemaining or 0) > 0 then
+        dummy_.burnRemaining = math.max(0, dummy_.burnRemaining - dt)
         burnTimer_ = burnTimer_ + dt
         if burnTimer_ >= burnTickInterval_ then
             burnTimer_ = burnTimer_ - burnTickInterval_
@@ -1050,10 +1063,15 @@ end
 --- 连击衰减
 UpdateCombo = function(dt)
     if combo_ > 0 then
+        local decayTime = Config.Trial.ComboDecayTime
+        if materialPenalty_ == "combo_fragile" then
+            decayTime = decayTime * (Config.Combat.ComboFragileScale or 0.5)
+        end
         comboTimer_ = comboTimer_ + dt
-        if comboTimer_ >= Config.Trial.ComboDecayTime then
+        if comboTimer_ >= decayTime then
             combo_ = 0
             comboTimer_ = 0
+            growthBonus_ = 0
         end
     end
 end

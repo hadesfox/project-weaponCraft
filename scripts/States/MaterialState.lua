@@ -211,16 +211,15 @@ function MaterialState.Update(dt)
         SpawnBullet()
     end
 
-    -- 更新弹幕位置
-    local i = 1
-    while i <= #bullets_ do
+    -- 更新弹幕位置（倒序 swap-remove，避免高频弹幕 O(n) 移位）
+    for i = #bullets_, 1, -1 do
         local b = bullets_[i]
         b.x = b.x - b.speed * dt
         -- 移出屏幕左侧则移除
         if b.x + DC.BoxWidth < -20 then
-            table.remove(bullets_, i)
-        else
-            i = i + 1
+            local lastIdx = #bullets_
+            bullets_[i] = bullets_[lastIdx]
+            bullets_[lastIdx] = nil
         end
     end
 end
@@ -393,7 +392,8 @@ function MaterialState.Render(vg)
         if selectedMat_.penalty then
             nvgFontSize(vg, 11)
             nvgFillColor(vg, nvgRGBA(240, 80, 80, 180))
-            local penaltyText = "代价: " .. selectedMat_.penalty
+            local penaltyNames = Config.MaterialPenaltyNames or {}
+            local penaltyText = "代价: " .. (penaltyNames[selectedMat_.penalty] or selectedMat_.penalty)
             nvgText(vg, lw / 2, py + 115, penaltyText, nil)
         end
     end

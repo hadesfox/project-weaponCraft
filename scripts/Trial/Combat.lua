@@ -243,6 +243,23 @@ end
 -- 玩家攻击逻辑
 -- ============================================================================
 
+--- 计算最终武器伤害（纯函数，供 HitTarget / CheckDummyCollision 与单元测试共用）
+---@param baseDmg number|nil 招式基础伤害
+---@param gameData table|nil 游戏数据（读取 forgeScore / isComposite）
+---@param materialAtkMod number|nil 材质攻击修正
+---@param growthBonus number|nil 灵木连击成长加成
+---@return number 最终伤害值（至少为 1）
+function Combat.ComputeWeaponDamage(baseDmg, gameData, materialAtkMod, growthBonus)
+    local rawScore = (gameData and gameData.forgeScore) or 0
+    local forgeScore = math.max(0, math.min(100, rawScore))
+    local forgeMult = 1.0 + forgeScore / 100
+    local compositeBonus = (Config.Forge and Config.Forge.CompositeAtkBonus) or 1.3
+    local compositeMult = (gameData and gameData.isComposite) and compositeBonus or 1.0
+    local atkMod = materialAtkMod or 0
+    local growth = growthBonus or 0
+    return math.max(1, math.floor((baseDmg or 150) * forgeMult * compositeMult * (1.0 + atkMod) * (1.0 + growth)))
+end
+
 --- 发起攻击
 function Combat.StartAttack(index)
     if attacking_ then return end
@@ -259,7 +276,9 @@ function Combat.StartAttack(index)
     local gameData = ctx_.gameData.getGameData()
     local speedBonus = gameData.attackSpeedBonus or 0
     local totalSpeedMod = speedBonus + ctx_.gameData.getMaterialSpdMod()
-    attackDuration_ = currentAttack_.duration * (1.0 - totalSpeedMod)
+    local minFactor = (Config.Forge and Config.Forge.MinAttackDurationFactor) or 0.35
+    local durationScale = math.max(minFactor, 1.0 - totalSpeedMod)
+    attackDuration_ = currentAttack_.duration * durationScale
     attackHitTargets_ = {}
     attackHitDummy_ = false
 end
@@ -356,8 +375,7 @@ local function HitTarget(index, target, atk, dir)
     local player = ctx_.entities.player
     local hitEffects = ctx_.entities.hitEffects
 
-    local baseDmg = atk.damage or 150
-    local dmg = math.floor(baseDmg * (1.0 + materialAtkMod) * (1.0 + growthBonus))
+    local dmg = Combat.ComputeWeaponDamage(atk.damage, ctx_.gameData.getGameData(), materialAtkMod, growthBonus)
     target.hp = target.hp - dmg
     target.hitAnim = 0.5
 
@@ -370,6 +388,7 @@ local function HitTarget(index, target, atk, dir)
 
     if materialEffect == "lifesteal" then
         local healAmt = math.floor(dmg * 0.15)
+        player.hp = math.min(player.maxHp or player.hp, (player.hp or 0) + healAmt)
         hitEffects[#hitEffects + 1] = {
             x = player.x, y = player.y - 10,
             text = "+" .. healAmt,
@@ -507,13 +526,31 @@ function Combat.CheckDummyCollision(progress)
         attackHitDummy_ = true
         dummy.hitAnim = 1.0
         dummy.hitDir = dir
-        local baseDmg = atk.damage or 150
+        local materialEffect = ctx_.gameData.getMaterialEffect()
         local materialAtkMod = ctx_.gameData.getMaterialAtkMod()
         local growthBonus = ctx_.gameData.getGrowthBonus()
-        local dmg = math.floor(baseDmg * (1.0 + materialAtkMod) * (1.0 + growthBonus))
+        local dmg = Combat.ComputeWeaponDamage(atk.damage, ctx_.gameData.getGameData(), materialAtkMod, growthBonus)
         dummy.hp = math.max(0, dummy.hp - dmg)
         local totalDmg = ctx_.score.getTotalDamage() + dmg
         ctx_.score.setTotalDamage(totalDmg)
+
+        if materialEffect == "lifesteal" then
+            local healAmt = math.floor(dmg * 0.15)
+            player.hp = math.min(player.maxHp or player.hp, (player.hp or 0) + healAmt)
+            hitEffects[#hitEffects + 1] = {
+                x = player.x, y = player.y - 10,
+                text = "+" .. healAmt,
+                timer = 0.8,
+                color = { 80, 255, 80 },
+            }
+            player.healShield = (player.healShield or 0) + healAmt * 0.3
+        elseif materialEffect == "growth" then
+            local newBonus = math.min(0.50, growthBonus + 0.05)
+            ctx_.gameData.setGrowthBonus(newBonus)
+        elseif materialEffect == "burn" then
+            dummy.burnRemaining = (Config.Combat and Config.Combat.BurnDuration) or 5.0
+        end
+
         hitEffects[#hitEffects + 1] = {
             x = dCx, y = dCy - dummy.height * 0.6,
             text = "-" .. dmg,
@@ -633,7 +670,7 @@ function Combat.CheckDummyAttackHitPlayer()
     local pw = player.width
     local ph = player.height
     local pcx = player.x + pw / 2
-    local pcy = player.y - ph / 2
+    local pcy = player.y + ph / 2
 
     local midX = (originX + tipX) / 2
     local midY = (originY + tipY) / 2
@@ -861,6 +898,10 @@ function Combat.CheckWeaponClash(progress)
         if mat and mat.effect == "thorns" then
             local thornsDmg = 100
             dummy.hp = math.max(0, dummy.hp - thornsDmg)
+            ctx_.score.setTotalDamage(ctx_.score.getTotalDamage() + thornsDmg)
+            if dummy.hp <= 0 then
+                dummy.alive = false
+            end
             hitEffects[#hitEffects + 1] = {
                 x = dummy.x,
                 y = dummy.y - (dummy.height or 60) * 0.7,

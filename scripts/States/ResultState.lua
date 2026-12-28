@@ -8,14 +8,6 @@ local Config = require("Config")
 
 local ResultState = {}
 
--- 代价 ID → 可读文字
-local PENALTY_NAMES = {
-    hp_minus_10   = "最大生命-10%",
-    fragile       = "自身易损，受伤+20%",
-    hp_cost_start = "开局扣除部分生命",
-    combo_fragile = "连击易断",
-}
-
 ---@type table
 local gameData_ = nil
 local onComplete_ = nil
@@ -94,7 +86,7 @@ GenerateWeaponData = function()
     if gameData_.isComposite then
         weaponData.name = "✨ " .. weaponData.name .. "（变形）"
         weaponData.modes = { "形态一", "形态二" }
-        weaponData.atk = math.floor(weaponData.atk * 1.3)
+        weaponData.atk = math.floor(weaponData.atk * ((Config.Forge and Config.Forge.CompositeAtkBonus) or 1.3))
     end
     
     gameData_.weaponData = weaponData
@@ -194,7 +186,7 @@ function ResultState.BuildUI()
                                 fontColor = { 200, 205, 210, 220 },
                             },
                             mat.penalty and UI.Label {
-                                text = "代价: " .. (PENALTY_NAMES[mat.penalty] or mat.penalty),
+                                text = "代价: " .. ((Config.MaterialPenaltyNames and Config.MaterialPenaltyNames[mat.penalty]) or mat.penalty),
                                 fontSize = 11,
                                 fontColor = { 240, 80, 80, 200 },
                             } or nil,

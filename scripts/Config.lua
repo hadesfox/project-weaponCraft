@@ -55,6 +55,8 @@ Config.Forge = {
     },
     GrindMaxCount = 6,       -- 超过此次数按满分计算
     FinishDelay = 1.5,       -- 锻造完成后延迟过渡（秒）
+    CompositeAtkBonus = 1.3, -- 复合武器攻击倍率（ResultState 与 Combat 共用）
+    MinAttackDurationFactor = 0.35, -- 攻速加成下限倍率，防止攻击时长趋近0或变负
     -- 砥砺按键序列由 KeyBindings（grind1~grind3）统一管理，此处不再重复定义
 }
 
@@ -122,6 +124,10 @@ Config.Combat = {
     HPBarOffsetY = -12,       -- 血条在目标头顶的偏移
     DamageNumberDuration = 0.8,  -- 伤害数字显示时长
     TrialTimeLimit = 60,      -- 试炼场时间限制（秒）
+    BurnDuration = 5.0,       -- 陨星灼烧持续时间（秒，命中后触发）
+    HpMinusPenaltyRate = 0.10, -- 秘银最大生命扣减比例
+    HpCostStartRate = 0.15,    -- 血矿开局生命扣减比例
+    ComboFragileScale = 0.5,   -- 灵木连击衰减时间倍率
 }
 
 -- 武器攻击配置（每种武器的攻击招式）
@@ -347,6 +353,14 @@ Config.Materials = {
         effect = "growth",         -- 成长：连击+5%伤害(上限50%)
         desc = "成长：连击+5%伤害",
     },
+}
+
+-- 材质代价 ID → 中文显示名（MaterialState 与 ResultState 共用）
+Config.MaterialPenaltyNames = {
+    hp_minus_10   = "最大生命-10%",
+    fragile       = "自身易损，受伤+20%",
+    hp_cost_start = "开局扣除15%生命",
+    combo_fragile = "连击衰减加快50%",
 }
 
 -- 材质弹幕配置
